@@ -1,7 +1,27 @@
-import { startTransition, useDeferredValue, useEffect, useState, type ChangeEvent } from 'react'
-import { buildReview, expandNetwork, getPaperDetail, listLlmProviders, runExtraction, searchPapers, uploadPaperPdf } from './api'
+import { startTransition, useDeferredValue, useEffect, useMemo, useState, type ChangeEvent } from 'react'
+import ReactMarkdown from 'react-markdown'
+
+import {
+  buildReview,
+  expandNetwork,
+  getPaperDetail,
+  listLlmProviders,
+  runExtraction,
+  searchPapers,
+  uploadPaperPdf,
+} from './api'
 import './App.css'
 import type { AppState, LlmProvider, PaperRecord } from './types'
+
+type StepKey = 'search' | 'network' | 'fulltext' | 'extraction' | 'review'
+
+const STEP_CONFIG: Array<{ key: StepKey; label: string; hint: string }> = [
+  { key: 'search', label: '1. 检索', hint: '关键词检索与候选论文' },
+  { key: 'network', label: '2. 网络', hint: '引文扩展与覆盖范围' },
+  { key: 'fulltext', label: '3. 全文', hint: 'PDF 上传与 section 解析' },
+  { key: 'extraction', label: '4. 抽取', hint: '结构化字段与证据片段' },
+  { key: 'review', label: '5. 综述', hint: 'Markdown 综述与研究空白' },
+]
 
 function App() {
   const [keyword, setKeyword] = useState('self-healing polymer electrolyte')
@@ -17,29 +37,14 @@ function App() {
   const [busyAction, setBusyAction] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [selectedPaperId, setSelectedPaperId] = useState<number | null>(null)
+  const [activeStep, setActiveStep] = useState<StepKey>('search')
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const [state, setState] = useState<AppState>({})
 
   const deferredState = useDeferredValue(state)
-  const selectedPaper = deferredState.search?.papers.find((paper) => paper.id === selectedPaperId) ?? null
+  const selectedPaper =
+    deferredState.search?.papers.find((paper) => paper.id === selectedPaperId) ?? null
   const activeProvider = providers.find((provider) => provider.id === selectedProvider) ?? null
-  const stats = [
-    {
-      label: '检索论文',
-      value: deferredState.search?.papers.length ?? 0,
-    },
-    {
-      label: '引文边',
-      value: deferredState.network?.citation_edges ?? 0,
-    },
-    {
-      label: '抽取结果',
-      value: deferredState.extraction?.results.length ?? deferredState.review?.paper_count ?? 0,
-    },
-    {
-      label: '研究空白',
-      value: deferredState.review?.analysis.gap_hypotheses.length ?? 0,
-    },
-  ]
 
   useEffect(() => {
     async function loadProviders() {
@@ -61,6 +66,16 @@ function App() {
     void loadProviders()
   }, [])
 
+  const stats = useMemo(
+    () => [
+      { label: '候选论文', value: deferredState.search?.papers.length ?? 0 },
+      { label: '引文边', value: deferredState.network?.citation_edges ?? 0 },
+      { label: '抽取结果', value: deferredState.extraction?.results.length ?? 0 },
+      { label: '研究空白', value: deferredState.review?.analysis.gap_hypotheses.length ?? 0 },
+    ],
+    [deferredState],
+  )
+
   async function handleSearch() {
     setBusyAction('search')
     setError(null)
@@ -73,6 +88,7 @@ function App() {
           search: response,
           paperDetail: undefined,
         }))
+        setActiveStep('search')
       })
       if (response.papers[0]?.id) {
         await handlePaperSelect(response.papers[0] as PaperRecord)
@@ -99,6 +115,7 @@ function App() {
           ...current,
           network: response,
         }))
+        setActiveStep('network')
       })
     } catch (expandError) {
       setError(expandError instanceof Error ? expandError.message : '文献网络扩展失败。')
@@ -123,6 +140,7 @@ function App() {
           ...current,
           extraction: response,
         }))
+        setActiveStep('extraction')
       })
     } catch (extractionError) {
       setError(extractionError instanceof Error ? extractionError.message : '结构化抽取失败。')
@@ -151,6 +169,7 @@ function App() {
           ...current,
           review: response,
         }))
+        setActiveStep('review')
       })
     } catch (reviewError) {
       setError(reviewError instanceof Error ? reviewError.message : '综述生成失败。')
@@ -173,6 +192,7 @@ function App() {
           ...current,
           paperDetail: detail,
         }))
+        setActiveStep('fulltext')
       })
     } catch (detailError) {
       setError(detailError instanceof Error ? detailError.message : '论文详情加载失败。')
@@ -203,6 +223,7 @@ function App() {
               }
             : current.search,
         }))
+        setActiveStep('fulltext')
       })
     } catch (uploadError) {
       setError(uploadError instanceof Error ? uploadError.message : 'PDF 上传失败。')
@@ -212,227 +233,154 @@ function App() {
     }
   }
 
-  return (
-    <div className="app-shell">
-      <header className="hero-panel">
-        <div className="eyebrow">聚合物文献综述工作台</div>
-        <h1>基于证据链的聚合物文献综述自动生成</h1>
-        <p className="hero-copy">
-          这个界面覆盖从关键词检索、引文网络扩展、PDF 全文解析、结构化抽取到中文综述生成的整条主链。
-          当前版本强调“可追溯证据”和“可迭代调参”，而不是黑盒输出。
-        </p>
-        <div className="stats-grid">
-          {stats.map((stat) => (
-            <article key={stat.label} className="stat-card">
-              <span className="stat-value">{stat.value}</span>
-              <span className="stat-label">{stat.label}</span>
-            </article>
-          ))}
+  function getStepStatus(step: StepKey): string {
+    switch (step) {
+      case 'search':
+        return deferredState.search ? `${deferredState.search.papers.length} 篇` : '未开始'
+      case 'network':
+        return deferredState.network
+          ? `${deferredState.network.citation_edges} 条边`
+          : '未开始'
+      case 'fulltext':
+        return deferredState.paperDetail?.sections.length
+          ? `${deferredState.paperDetail.sections.length} sections`
+          : '未开始'
+      case 'extraction':
+        return deferredState.extraction
+          ? `${deferredState.extraction.results.length} 条`
+          : '未开始'
+      case 'review':
+        return deferredState.review
+          ? `${deferredState.review.analysis.gap_hypotheses.length} 个空白`
+          : '未开始'
+    }
+  }
+
+  function renderSearchStep() {
+    return (
+      <section className="step-panel">
+        <div className="step-header">
+          <div>
+            <div className="panel-eyebrow">关键词检索</div>
+            <h2>从主题词开始构建候选语料</h2>
+            <p>输入主题关键词，先拉一批候选论文；点论文卡片会自动跳到“全文”步骤查看详情。</p>
+          </div>
+          <button className="primary-button step-action" onClick={handleSearch} disabled={busyAction !== null}>
+            {busyAction === 'search' ? '检索中...' : '检索论文'}
+          </button>
         </div>
-      </header>
 
-      <main className="workspace-grid">
-        <section className="panel control-panel">
-          <div className="panel-heading">
-            <h2>参数控制</h2>
-            <p>先调语料规模，再调扩展深度，最后决定是否启用 LLM 生成。</p>
-          </div>
+        <label className="field main-keyword-field">
+          <span>主题关键词</span>
+          <textarea
+            value={keyword}
+            onChange={(event) => setKeyword(event.target.value)}
+            rows={3}
+            placeholder="例如：自修复聚合物电解质"
+          />
+        </label>
 
-          <label className="field">
-            <span>关键词</span>
-            <textarea
-              value={keyword}
-              onChange={(event) => setKeyword(event.target.value)}
-              rows={3}
-              placeholder="例如：自修复聚合物电解质"
-            />
-          </label>
-
-          <div className="control-grid">
-            <label className="field">
-              <span>检索篇数</span>
-              <input type="number" min={1} max={100} value={searchMaxResults} onChange={(event) => setSearchMaxResults(Number(event.target.value))} />
-            </label>
-            <label className="field">
-              <span>种子论文数</span>
-              <input type="number" min={1} max={50} value={maxSeedPapers} onChange={(event) => setMaxSeedPapers(Number(event.target.value))} />
-            </label>
-            <label className="field">
-              <span>每篇参考文献扩展数</span>
-              <input type="number" min={1} max={50} value={maxReferencesPerSeed} onChange={(event) => setMaxReferencesPerSeed(Number(event.target.value))} />
-            </label>
-            <label className="field">
-              <span>每篇被引扩展数</span>
-              <input type="number" min={0} max={50} value={maxCitingPerSeed} onChange={(event) => setMaxCitingPerSeed(Number(event.target.value))} />
-            </label>
-            <label className="field">
-              <span>抽取论文上限</span>
-              <input type="number" min={1} max={50} value={extractionPaperLimit} onChange={(event) => setExtractionPaperLimit(Number(event.target.value))} />
-            </label>
-          </div>
-
-          <label className="toggle-row">
-            <input type="checkbox" checked={useLlm} onChange={(event) => setUseLlm(event.target.checked)} />
-            <span>启用后会使用所选提供商与模型。API Key 只在后端 `.env` 中配置，前端不保存密钥。</span>
-          </label>
-
-          <div className="control-grid provider-grid">
-            <label className="field">
-              <span>模型提供商</span>
-              <select
-                value={selectedProvider ?? ''}
-                onChange={(event) => {
-                  const nextProvider = providers.find((provider) => provider.id === event.target.value) ?? null
-                  setSelectedProvider(nextProvider?.id ?? null)
-                  setSelectedModel(nextProvider?.default_model ?? null)
-                }}
-              >
-                {providers.map((provider) => (
-                  <option key={provider.id} value={provider.id}>
-                    {provider.label} {provider.enabled ? '' : '（后台未配置）'}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="field">
-              <span>模型</span>
-              <select value={selectedModel ?? ''} onChange={(event) => setSelectedModel(event.target.value)}>
-                {(activeProvider?.models ?? []).map((model) => (
-                  <option key={model} value={model}>
-                    {model}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-          {activeProvider ? (
-            <div className="provider-hint">
-              提供商状态：{activeProvider.enabled ? '后台已配置 Key' : '后台未配置 Key'}，Base URL：{activeProvider.base_url || '默认官方地址'}
+        <div className="step-body">
+          <div className="step-column">
+            <div className="subpanel-title">候选论文列表</div>
+            <div className="stack-list">
+              {deferredState.search?.papers.length ? (
+                deferredState.search.papers.map((paper) => (
+                  <button
+                    key={paper.external_id}
+                    className={paper.id === selectedPaperId ? 'paper-card paper-card-active' : 'paper-card'}
+                    onClick={() => handlePaperSelect(paper)}
+                    type="button"
+                  >
+                    <div className="paper-meta">
+                      <span>{paper.publication_year ?? '年份未知'}</span>
+                      <span>{paper.venue ?? '期刊未知'}</span>
+                      <span>{paper.cited_by_count} 次引用</span>
+                      <span>{paper.full_text_status === 'parsed' ? '已解析全文' : '未解析全文'}</span>
+                    </div>
+                    <h3>{paper.title}</h3>
+                    <p>{paper.abstract ?? '暂无摘要。'}</p>
+                    <div className="chip-row">
+                      {paper.keywords.slice(0, 5).map((keywordChip) => (
+                        <span key={`${paper.external_id}-${keywordChip}`} className="chip">
+                          {keywordChip}
+                        </span>
+                      ))}
+                    </div>
+                  </button>
+                ))
+              ) : (
+                <div className="empty-state">先执行检索，这里才会出现候选论文。</div>
+              )}
             </div>
-          ) : null}
-
-          <div className="action-grid">
-            <button onClick={handleSearch} disabled={busyAction !== null}>
-              {busyAction === 'search' ? '检索中...' : '1. 检索论文'}
-            </button>
-            <button onClick={handleExpand} disabled={busyAction !== null}>
-              {busyAction === 'expand' ? '扩展中...' : '2. 扩展文献网络'}
-            </button>
-            <button onClick={handleExtraction} disabled={busyAction !== null}>
-              {busyAction === 'extract' ? '抽取中...' : '3. 结构化抽取'}
-            </button>
-            <button className="primary-button" onClick={handleBuildReview} disabled={busyAction !== null}>
-              {busyAction === 'review' ? '生成中...' : '4. 生成综述'}
-            </button>
           </div>
 
-          {error ? <div className="error-banner">{error}</div> : null}
-        </section>
+          <div className="step-column side-column">
+            <div className="subpanel-title">当前概览</div>
+            <div className="info-card-grid">
+              {stats.map((stat) => (
+                <article key={stat.label} className="mini-stat-card">
+                  <span className="mini-stat-value">{stat.value}</span>
+                  <span className="mini-stat-label">{stat.label}</span>
+                </article>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+    )
+  }
 
-        <section className="panel timeline-panel">
-          <div className="panel-heading">
-            <h2>流程状态</h2>
-            <p>每一步都会把数据写入本地数据库，便于后续调试和迭代。</p>
+  function renderNetworkStep() {
+    return (
+      <section className="step-panel">
+        <div className="step-header">
+          <div>
+            <div className="panel-eyebrow">文献网络</div>
+            <h2>扩展引用与被引关系</h2>
+            <p>这一步会围绕种子论文继续拉参考文献和被引文献，扩大综述覆盖范围。</p>
           </div>
-          <div className="timeline">
-            <article className={deferredState.search ? 'timeline-step active' : 'timeline-step'}>
-              <span className="step-index">01</span>
-              <div>
-                <h3>检索与入库</h3>
-                <p>{deferredState.search ? `已入库 ${deferredState.search.papers.length} 篇候选论文。` : '尚未执行关键词检索。'}</p>
-              </div>
-            </article>
-            <article className={deferredState.network ? 'timeline-step active' : 'timeline-step'}>
-              <span className="step-index">02</span>
-              <div>
-                <h3>文献网络扩展</h3>
-                <p>
-                  {deferredState.network
-                    ? `已从 ${deferredState.network.seed_count} 篇种子论文扩展出 ${deferredState.network.citation_edges} 条引文边。`
-                    : '尚未扩展引用与被引关系。'}
-                </p>
-              </div>
-            </article>
-            <article className={deferredState.paperDetail?.sections.length ? 'timeline-step active' : 'timeline-step'}>
-              <span className="step-index">03</span>
-              <div>
-                <h3>PDF 全文解析</h3>
-                <p>
-                  {deferredState.paperDetail?.sections.length
-                    ? `当前选中文章已解析 ${deferredState.paperDetail.sections.length} 个 section。`
-                    : '可为选中文章上传 PDF，系统会自动切分全文 section。'}
-                </p>
-              </div>
-            </article>
-            <article className={deferredState.extraction ? 'timeline-step active' : 'timeline-step'}>
-              <span className="step-index">04</span>
-              <div>
-                <h3>结构化证据抽取</h3>
-                <p>
-                  {deferredState.extraction
-                    ? `已生成 ${deferredState.extraction.results.length} 条结构化抽取记录。`
-                    : '尚未进行方法、材料、创新点和局限性抽取。'}
-                </p>
-              </div>
-            </article>
-            <article className={deferredState.review ? 'timeline-step active' : 'timeline-step'}>
-              <span className="step-index">05</span>
-              <div>
-                <h3>综述与研究空白</h3>
-                <p>
-                  {deferredState.review
-                    ? `已生成 ${deferredState.review.analysis.gap_hypotheses.length} 条研究空白假设。`
-                    : '尚未根据证据生成综述草稿。'}
-                </p>
-              </div>
-            </article>
-          </div>
-        </section>
+          <button className="primary-button step-action" onClick={handleExpand} disabled={busyAction !== null}>
+            {busyAction === 'expand' ? '扩展中...' : '扩展文献网络'}
+          </button>
+        </div>
 
-        <section className="panel results-panel">
-          <div className="panel-heading">
-            <h2>候选论文</h2>
-            <p>点击论文查看详情，并可为单篇论文上传 PDF 触发全文解析。</p>
+        {deferredState.network ? (
+          <div className="network-summary">
+            <article className="summary-card">
+              <span className="summary-label">种子论文</span>
+              <strong>{deferredState.network.seed_count}</strong>
+            </article>
+            <article className="summary-card">
+              <span className="summary-label">新增论文</span>
+              <strong>{deferredState.network.new_papers}</strong>
+            </article>
+            <article className="summary-card">
+              <span className="summary-label">引文边</span>
+              <strong>{deferredState.network.citation_edges}</strong>
+            </article>
           </div>
-          <div className="stack-list">
-            {deferredState.search?.papers.length ? (
-              deferredState.search.papers.map((paper) => (
-                <button
-                  key={paper.external_id}
-                  className={paper.id === selectedPaperId ? 'paper-card paper-card-active' : 'paper-card'}
-                  onClick={() => handlePaperSelect(paper)}
-                  type="button"
-                >
-                  <div className="paper-meta">
-                    <span>{paper.publication_year ?? '年份未知'}</span>
-                    <span>{paper.venue ?? '期刊未知'}</span>
-                    <span>{paper.cited_by_count} 次引用</span>
-                    <span>{paper.full_text_status === 'parsed' ? '已解析全文' : '未解析全文'}</span>
-                  </div>
-                  <h3>{paper.title}</h3>
-                  <p>{paper.abstract ?? '暂无摘要。'}</p>
-                  <div className="chip-row">
-                    {paper.keywords.slice(0, 5).map((keywordChip) => (
-                      <span key={`${paper.external_id}-${keywordChip}`} className="chip">
-                        {keywordChip}
-                      </span>
-                    ))}
-                  </div>
-                </button>
-              ))
-            ) : (
-              <div className="empty-state">先执行检索，候选论文列表才会出现。</div>
-            )}
-          </div>
-        </section>
+        ) : (
+          <div className="empty-state">还没有网络扩展结果。检索完成后点击右上角按钮即可扩展。</div>
+        )}
+      </section>
+    )
+  }
 
-        <section className="panel detail-panel">
-          <div className="panel-heading">
-            <h2>论文详情与 PDF 解析</h2>
-            <p>这里展示当前选中文章的全文解析 section，以及最近一次抽取结果。</p>
+  function renderFullTextStep() {
+    return (
+      <section className="step-panel">
+        <div className="step-header">
+          <div>
+            <div className="panel-eyebrow">全文解析</div>
+            <h2>查看论文详情并上传 PDF</h2>
+            <p>这里展示论文来源、外部 ID、DOI、开放获取链接和解析后的全文 sections。</p>
           </div>
-          {selectedPaper ? (
-            <div className="review-layout">
+        </div>
+
+        {selectedPaper ? (
+          <div className="step-body two-column-layout">
+            <div className="step-column">
               <article className="review-block">
                 <div className="block-label">当前论文</div>
                 <h3>{selectedPaper.title}</h3>
@@ -458,8 +406,11 @@ function App() {
                   </a>
                 ) : null}
               </article>
+            </div>
+
+            <div className="step-column">
               <article className="review-block">
-                <div className="block-label">全文 Section</div>
+                <div className="block-label">全文 Sections</div>
                 {deferredState.paperDetail?.sections.length ? (
                   <div className="section-list">
                     {deferredState.paperDetail.sections.map((section) => (
@@ -469,7 +420,9 @@ function App() {
                           <span>chunk {section.chunk_index}</span>
                           <span>
                             p.{section.page_start ?? '?'}
-                            {section.page_end && section.page_end !== section.page_start ? `-${section.page_end}` : ''}
+                            {section.page_end && section.page_end !== section.page_start
+                              ? `-${section.page_end}`
+                              : ''}
                           </span>
                         </div>
                         <p>{section.content}</p>
@@ -480,169 +433,371 @@ function App() {
                   <div className="empty-state">还没有全文 section。上传 PDF 后这里会显示解析结果。</div>
                 )}
               </article>
-              <article className="review-block">
-                <div className="block-label">最新抽取</div>
-                {deferredState.paperDetail?.latest_extraction ? (
-                  <div className="signal-grid">
-                    <div>
-                      <h4>归一化方法</h4>
-                      <ul>
-                        {(deferredState.paperDetail.latest_extraction.normalized_methods || []).map((item) => (
-                          <li key={item}>{item}</li>
-                        ))}
-                      </ul>
-                    </div>
-                    <div>
-                      <h4>归一化材料</h4>
-                      <ul>
-                        {(deferredState.paperDetail.latest_extraction.normalized_materials || []).map((item) => (
-                          <li key={item}>{item}</li>
-                        ))}
-                      </ul>
-                    </div>
-                    <div>
-                      <h4>性能指标</h4>
-                      <ul>
-                        {(deferredState.paperDetail.latest_extraction.performance_metrics || []).map((item) => (
-                          <li key={item}>{item}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="empty-state">尚未为这篇论文生成结构化抽取。</div>
-                )}
-              </article>
             </div>
-          ) : (
-            <div className="empty-state">从左侧候选论文列表中选择一篇，即可查看详情并上传 PDF。</div>
-          )}
-        </section>
+          </div>
+        ) : (
+          <div className="empty-state">先在“检索”步骤选中一篇论文，这里才会显示详情和上传入口。</div>
+        )}
+      </section>
+    )
+  }
 
-        <section className="panel extraction-panel">
-          <div className="panel-heading">
-            <h2>抽取信号</h2>
-            <p>展示方法、材料、创新点、局限性和证据片段，便于快速构建综述底稿。</p>
+  function renderExtractionStep() {
+    return (
+      <section className="step-panel">
+        <div className="step-header">
+          <div>
+            <div className="panel-eyebrow">结构化抽取</div>
+            <h2>抽取方法、材料、性能和证据片段</h2>
+            <p>系统会优先使用全文 section，没有全文时退回摘要，并输出规范化术语。</p>
           </div>
-          <div className="stack-list">
-            {deferredState.extraction?.results.length ? (
-              deferredState.extraction.results.map((result) => (
-                <article key={result.paper_id} className="extraction-card">
-                  <div className="card-topline">
-                    <span>论文 {result.paper_id}</span>
-                    <span>{result.extractor_type}</span>
-                    <span>{result.model_name ?? 'heuristic'}</span>
-                  </div>
-                  <h3>{result.title}</h3>
-                  <p>{result.extraction.research_problem}</p>
-                  <div className="signal-grid">
-                    <div>
-                      <h4>规范化方法</h4>
-                      <ul>
-                        {result.extraction.normalized_methods.length ? result.extraction.normalized_methods.map((item) => <li key={item}>{item}</li>) : <li>暂无</li>}
-                      </ul>
-                    </div>
-                    <div>
-                      <h4>规范化材料</h4>
-                      <ul>
-                        {result.extraction.normalized_materials.length ? result.extraction.normalized_materials.map((item) => <li key={item}>{item}</li>) : <li>暂无</li>}
-                      </ul>
-                    </div>
-                    <div>
-                      <h4>性能指标</h4>
-                      <ul>
-                        {result.extraction.performance_metrics.length ? result.extraction.performance_metrics.map((item) => <li key={item}>{item}</li>) : <li>暂无</li>}
-                      </ul>
-                    </div>
-                    <div>
-                      <h4>创新点</h4>
-                      <ul>
-                        {result.extraction.innovation.length ? result.extraction.innovation.map((item) => <li key={item}>{item}</li>) : <li>暂无</li>}
-                      </ul>
-                    </div>
-                    <div>
-                      <h4>局限性</h4>
-                      <ul>
-                        {result.extraction.limitations.length ? result.extraction.limitations.map((item) => <li key={item}>{item}</li>) : <li>暂无</li>}
-                      </ul>
-                    </div>
-                    <div>
-                      <h4>证据片段</h4>
-                      <ul>
-                        {result.extraction.evidence_spans.length ? (
-                          result.extraction.evidence_spans.map((item, index) => (
-                            <li key={`${item.section}-${index}`}>
-                              [{item.source}] {item.section} / p.{item.page ?? '?'}: {item.quote}
-                            </li>
-                          ))
-                        ) : (
-                          <li>暂无</li>
-                        )}
-                      </ul>
-                    </div>
-                  </div>
-                </article>
-              ))
-            ) : (
-              <div className="empty-state">执行结构化抽取后，这里会显示方法、材料、局限性和证据片段。</div>
-            )}
-          </div>
-        </section>
+          <button className="primary-button step-action" onClick={handleExtraction} disabled={busyAction !== null}>
+            {busyAction === 'extract' ? '抽取中...' : '运行结构化抽取'}
+          </button>
+        </div>
 
-        <section className="panel review-panel">
-          <div className="panel-heading">
-            <h2>综述与研究空白</h2>
-            <p>这里展示综述提纲、综述初稿以及当前分析得到的研究空白假设。</p>
-          </div>
-          {deferredState.review ? (
-            <div className="review-layout">
-              <article className="review-block">
-                <div className="block-label">综述提纲</div>
-                <pre>{deferredState.review.outline_markdown}</pre>
-              </article>
-              <article className="review-block">
-                <div className="block-label">综述草稿</div>
-                <pre>{deferredState.review.review_markdown}</pre>
-              </article>
-              <article className="review-block">
-                <div className="block-label">分析摘要</div>
+        <div className="stack-list">
+          {deferredState.extraction?.results.length ? (
+            deferredState.extraction.results.map((result) => (
+              <article key={result.paper_id} className="extraction-card">
+                <div className="card-topline">
+                  <span>论文 {result.paper_id}</span>
+                  <span>{result.extractor_type}</span>
+                  <span>{result.model_name ?? 'heuristic'}</span>
+                </div>
+                <h3>{result.title}</h3>
+                <p>{result.extraction.research_problem}</p>
                 <div className="signal-grid">
                   <div>
-                    <h4>高频方法</h4>
+                    <h4>规范化方法</h4>
                     <ul>
-                      {deferredState.review.analysis.top_methods.map(([name, count]) => (
-                        <li key={name}>
-                          {name}（{count}）
-                        </li>
-                      ))}
+                      {result.extraction.normalized_methods.length ? (
+                        result.extraction.normalized_methods.map((item) => <li key={item}>{item}</li>)
+                      ) : (
+                        <li>暂无</li>
+                      )}
                     </ul>
                   </div>
                   <div>
-                    <h4>高频材料</h4>
+                    <h4>规范化材料</h4>
                     <ul>
-                      {deferredState.review.analysis.top_materials.map(([name, count]) => (
-                        <li key={name}>
-                          {name}（{count}）
-                        </li>
-                      ))}
+                      {result.extraction.normalized_materials.length ? (
+                        result.extraction.normalized_materials.map((item) => <li key={item}>{item}</li>)
+                      ) : (
+                        <li>暂无</li>
+                      )}
                     </ul>
                   </div>
                   <div>
-                    <h4>研究空白</h4>
+                    <h4>性能指标</h4>
                     <ul>
-                      {deferredState.review.analysis.gap_hypotheses.map((gap) => (
-                        <li key={gap}>{gap}</li>
-                      ))}
+                      {result.extraction.performance_metrics.length ? (
+                        result.extraction.performance_metrics.map((item) => <li key={item}>{item}</li>)
+                      ) : (
+                        <li>暂无</li>
+                      )}
+                    </ul>
+                  </div>
+                  <div>
+                    <h4>创新点</h4>
+                    <ul>
+                      {result.extraction.innovation.length ? (
+                        result.extraction.innovation.map((item) => <li key={item}>{item}</li>)
+                      ) : (
+                        <li>暂无</li>
+                      )}
+                    </ul>
+                  </div>
+                  <div>
+                    <h4>局限性</h4>
+                    <ul>
+                      {result.extraction.limitations.length ? (
+                        result.extraction.limitations.map((item) => <li key={item}>{item}</li>)
+                      ) : (
+                        <li>暂无</li>
+                      )}
+                    </ul>
+                  </div>
+                  <div>
+                    <h4>证据片段</h4>
+                    <ul>
+                      {result.extraction.evidence_spans.length ? (
+                        result.extraction.evidence_spans.map((item, index) => (
+                          <li key={`${item.section}-${index}`}>
+                            [{item.source}] {item.section} / p.{item.page ?? '?'}: {item.quote}
+                          </li>
+                        ))
+                      ) : (
+                        <li>暂无</li>
+                      )}
                     </ul>
                   </div>
                 </div>
               </article>
-            </div>
+            ))
           ) : (
-            <div className="empty-state">执行综述生成后，这里会显示提纲、草稿和研究空白分析。</div>
+            <div className="empty-state">还没有抽取结果。点击右上角按钮即可开始。</div>
           )}
-        </section>
-      </main>
+        </div>
+      </section>
+    )
+  }
+
+  function renderReviewStep() {
+    return (
+      <section className="step-panel">
+        <div className="step-header">
+          <div>
+            <div className="panel-eyebrow">综述生成</div>
+            <h2>输出 Markdown 综述与研究空白</h2>
+            <p>这里会把综述提纲和正文按 Markdown 渲染，不再只是纯文本块。</p>
+          </div>
+          <button className="primary-button step-action" onClick={handleBuildReview} disabled={busyAction !== null}>
+            {busyAction === 'review' ? '生成中...' : '生成综述'}
+          </button>
+        </div>
+
+        {deferredState.review ? (
+          <div className="review-tab-layout">
+            <article className="review-block">
+              <div className="block-label">综述提纲</div>
+              <div className="markdown-body">
+                <ReactMarkdown>{deferredState.review.outline_markdown}</ReactMarkdown>
+              </div>
+            </article>
+            <article className="review-block">
+              <div className="block-label">综述草稿</div>
+              <div className="markdown-body">
+                <ReactMarkdown>{deferredState.review.review_markdown}</ReactMarkdown>
+              </div>
+            </article>
+            <article className="review-block">
+              <div className="block-label">分析摘要</div>
+              <div className="signal-grid">
+                <div>
+                  <h4>高频方法</h4>
+                  <ul>
+                    {deferredState.review.analysis.top_methods.map(([name, count]) => (
+                      <li key={name}>
+                        {name}（{count}）
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div>
+                  <h4>高频材料</h4>
+                  <ul>
+                    {deferredState.review.analysis.top_materials.map(([name, count]) => (
+                      <li key={name}>
+                        {name}（{count}）
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+                <div>
+                  <h4>研究空白</h4>
+                  <ul>
+                    {deferredState.review.analysis.gap_hypotheses.map((gap) => (
+                      <li key={gap}>{gap}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </article>
+          </div>
+        ) : (
+          <div className="empty-state">还没有综述结果。完成前面步骤后点击右上角按钮即可生成。</div>
+        )}
+      </section>
+    )
+  }
+
+  function renderActiveStep() {
+    switch (activeStep) {
+      case 'search':
+        return renderSearchStep()
+      case 'network':
+        return renderNetworkStep()
+      case 'fulltext':
+        return renderFullTextStep()
+      case 'extraction':
+        return renderExtractionStep()
+      case 'review':
+        return renderReviewStep()
+    }
+  }
+
+  return (
+    <div className="app-shell">
+      <header className="hero-panel compact-hero">
+        <div>
+          <div className="eyebrow">聚合物文献综述工作台</div>
+          <h1>基于证据链的聚合物综述生成</h1>
+          <p className="hero-copy">
+            按步骤推进：检索、扩展网络、解析全文、结构化抽取、生成 Markdown 综述。
+          </p>
+        </div>
+        <div className="stats-inline">
+          {stats.map((stat) => (
+            <article key={stat.label} className="compact-stat">
+              <span className="compact-stat-value">{stat.value}</span>
+              <span className="compact-stat-label">{stat.label}</span>
+            </article>
+          ))}
+        </div>
+      </header>
+
+      <nav className="step-tabs" aria-label="工作流步骤">
+        {STEP_CONFIG.map((step) => (
+          <button
+            key={step.key}
+            type="button"
+            className={activeStep === step.key ? 'step-tab step-tab-active' : 'step-tab'}
+            onClick={() => setActiveStep(step.key)}
+          >
+            <span className="step-tab-label">{step.label}</span>
+            <span className="step-tab-hint">{step.hint}</span>
+            <span className="step-tab-status">{getStepStatus(step.key)}</span>
+          </button>
+        ))}
+      </nav>
+
+      {error ? <div className="error-banner global-error">{error}</div> : null}
+
+      <main className="tab-workspace">{renderActiveStep()}</main>
+
+      <button
+        type="button"
+        className={settingsOpen ? 'floating-settings floating-settings-open' : 'floating-settings'}
+        onClick={() => setSettingsOpen((open) => !open)}
+        aria-label="展开参数设置"
+      >
+        {settingsOpen ? '×' : '参数'}
+      </button>
+
+      {settingsOpen ? (
+        <aside className="settings-drawer">
+          <div className="settings-header">
+            <div>
+              <div className="panel-eyebrow">参数控制</div>
+              <h3>高级配置</h3>
+            </div>
+            <button
+              type="button"
+              className="settings-close"
+              onClick={() => setSettingsOpen(false)}
+              aria-label="收起参数设置"
+            >
+              ×
+            </button>
+          </div>
+
+          <div className="settings-content">
+            <div className="control-grid drawer-grid">
+              <label className="field">
+                <span>检索篇数</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={searchMaxResults}
+                  onChange={(event) => setSearchMaxResults(Number(event.target.value))}
+                />
+              </label>
+              <label className="field">
+                <span>种子论文数</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={maxSeedPapers}
+                  onChange={(event) => setMaxSeedPapers(Number(event.target.value))}
+                />
+              </label>
+              <label className="field">
+                <span>参考文献扩展数</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={maxReferencesPerSeed}
+                  onChange={(event) => setMaxReferencesPerSeed(Number(event.target.value))}
+                />
+              </label>
+              <label className="field">
+                <span>被引扩展数</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={maxCitingPerSeed}
+                  onChange={(event) => setMaxCitingPerSeed(Number(event.target.value))}
+                />
+              </label>
+              <label className="field">
+                <span>抽取论文上限</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={extractionPaperLimit}
+                  onChange={(event) => setExtractionPaperLimit(Number(event.target.value))}
+                />
+              </label>
+            </div>
+
+            <label className="toggle-row">
+              <input
+                type="checkbox"
+                checked={useLlm}
+                onChange={(event) => setUseLlm(event.target.checked)}
+              />
+              <span>启用所选提供商与模型进行结构化抽取和综述生成。</span>
+            </label>
+
+            <div className="control-grid provider-grid drawer-grid">
+              <label className="field">
+                <span>模型提供商</span>
+                <select
+                  value={selectedProvider ?? ''}
+                  onChange={(event) => {
+                    const nextProvider =
+                      providers.find((provider) => provider.id === event.target.value) ?? null
+                    setSelectedProvider(nextProvider?.id ?? null)
+                    setSelectedModel(nextProvider?.default_model ?? null)
+                  }}
+                >
+                  {providers.map((provider) => (
+                    <option key={provider.id} value={provider.id}>
+                      {provider.label} {provider.enabled ? '' : '（后台未配置）'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>模型</span>
+                <select
+                  value={selectedModel ?? ''}
+                  onChange={(event) => setSelectedModel(event.target.value)}
+                >
+                  {(activeProvider?.models ?? []).map((model) => (
+                    <option key={model} value={model}>
+                      {model}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {activeProvider ? (
+              <div className="provider-hint">
+                提供商状态：{activeProvider.enabled ? '后台已配置 Key' : '后台未配置 Key'}，Base URL：
+                {activeProvider.base_url || '默认官方地址'}
+              </div>
+            ) : null}
+          </div>
+        </aside>
+      ) : null}
     </div>
   )
 }

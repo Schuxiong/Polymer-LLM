@@ -1,0 +1,7 @@
+.env
+.venv/
+__pycache__/
+data/uploads/
+frontend/node_modules/
+polymer_review.db
+src/*.egg-info/
